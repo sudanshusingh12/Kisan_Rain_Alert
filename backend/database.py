@@ -173,12 +173,32 @@ class Database:
                 err_str = str(e).lower()
                 if "already registered" in err_str or "already exists" in err_str or "violates unique" in err_str:
                     raise ValueError(f"Email '{clean_email}' is already registered.")
-                # Only fall back to local memory on network/DNS outage; surface real Supabase errors
                 is_network_err = any(k in err_str for k in ("getaddrinfo", "connect", "timeout", "name resolution", "521", "502", "503"))
                 if not is_network_err:
-                    logger.error(f"Supabase admin.create_user failed: {e}")
-                    raise RuntimeError(f"Supabase account creation failed: {e}")
-                logger.warning(f"Supabase admin.create_user offline fallback: {e}")
+                    # Fallback to standard Supabase sign_up if admin API is unauthorized
+                    try:
+                        signup_res = supabase_client.auth.sign_up({
+                            "email": clean_email,
+                            "password": raw_password,
+                            "options": {
+                                "data": {
+                                    "full_name": user_record["full_name"],
+                                    "phone": user_record["phone"]
+                                }
+                            }
+                        })
+                        if signup_res and signup_res.user:
+                            user_id = signup_res.user.id
+                            user_record["id"] = user_id
+                            supabase_created = True
+                    except Exception as su_err:
+                        logger.error(f"Supabase admin.create_user failed ({e}) and sign_up failed ({su_err})")
+                        raise RuntimeError(f"Supabase account creation failed: {e}")
+                    if not supabase_created:
+                        logger.error(f"Supabase admin.create_user failed: {e}")
+                        raise RuntimeError(f"Supabase account creation failed: {e}")
+                else:
+                    logger.warning(f"Supabase admin.create_user offline fallback: {e}")
 
         # 2. Upsert profile in Supabase PostgreSQL (only when auth user exists in Supabase)
         if supabase_client and supabase_created:

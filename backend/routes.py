@@ -78,7 +78,7 @@ def register_user():
         return jsonify({"error": str(val_err)}), 409
     except Exception as e:
         logger.error(f"Registration error: {e}")
-        return jsonify({"error": "Failed to register account"}), 500
+        return jsonify({"error": f"Failed to register account: {e}"}), 500
 
 
 @api_bp.route("/login", methods=["POST"])
