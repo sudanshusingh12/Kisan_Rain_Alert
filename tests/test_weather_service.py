@@ -75,3 +75,28 @@ def test_current_hour_probability_matching():
     norm = provider._validate_and_normalize(sample_raw, 20.0, 73.7)
     assert norm["precipitation_probability"] == 82
 
+def test_upcoming_rain_lookahead_1_to_2_hours():
+    """Verify lookahead captures >=70% rain arriving in +1h even when current hour is dry."""
+    provider = OpenMeteoAndRainViewerProvider()
+    sample_raw = {
+        "current": {
+            "temperature_2m": 29.0,
+            "relative_humidity_2m": 65.0,
+            "precipitation": 0.0,
+            "wind_speed_10m": 8.0,
+            "wind_direction_10m": 180,
+            "weather_code": 2,
+            "time": "2026-12-04T14:00"
+        },
+        "hourly": {
+            "time": ["2026-12-04T14:00", "2026-12-04T15:00", "2026-12-04T16:00"],
+            "precipitation_probability": [15, 85, 60],
+            "precipitation": [0.0, 3.5, 1.2]
+        }
+    }
+    norm = provider._validate_and_normalize(sample_raw, 20.0, 73.7)
+    assert norm["precipitation_probability"] == 15
+    assert norm["upcoming_precipitation_probability"] == 85
+    assert norm["upcoming_precipitation_rate"] == 3.5
+    assert norm["expected_rain_in_hours"] == 1
+

@@ -130,49 +130,59 @@ class RainfallEngine:
             return None
 
         precip_rate = float(weather_data.get("precipitation", 0.0) or 0.0)
-        category = cls.classify_rainfall(precip_rate)
+        upcoming_prob_raw = weather_data.get("upcoming_precipitation_probability")
+        upcoming_prob = int(upcoming_prob_raw) if upcoming_prob_raw is not None else precip_prob
+        upcoming_rate = float(weather_data.get("upcoming_precipitation_rate") or 0.0)
+        effective_prob = max(precip_prob, upcoming_prob)
+        expected_in_hours = weather_data.get("expected_rain_in_hours")
 
         # 4. Strict Rain Probability Threshold Check (Default 70%, Configurable)
         # 69% = NO EMAIL, 70% = EMAIL ALERT, 85% = EMAIL ALERT
         min_prob_threshold = getattr(Config, "MIN_RAIN_PROBABILITY_THRESHOLD", 70)
-        if precip_prob < min_prob_threshold:
+        if effective_prob < min_prob_threshold:
             logger.info(
-                f"No alert for farm {farm.get('id')}: Rain probability ({precip_prob}%) is below {min_prob_threshold}% threshold."
+                f"No alert for farm {farm.get('id')}: Rain probability ({effective_prob}%) is below {min_prob_threshold}% threshold."
             )
             # Reset event state if the previous event has ended
-            cls._check_and_reset_event_if_ended(farm["id"], precip_prob, precip_rate)
+            cls._check_and_reset_event_if_ended(farm["id"], effective_prob, precip_rate)
             return None
 
-        # 5. Check farmer's minimum intensity preference if specified
-        min_pref = (user_preferences or {}).get("min_rainfall_intensity", "Light Rain")
-        if not cls._meets_minimum_intensity(category, min_pref):
-            return None
-
-        # 6. Prevent Duplicate Alerts for Same Rainfall Event
-        # Do not send another email every time the weather API refreshes during the same event.
-        active_event = cls._ACTIVE_RAIN_EVENTS.get(farm["id"])
-        if active_event and active_event.get("is_active"):
-            active_event["last_refreshed_at"] = datetime.now(timezone.utc).isoformat()
-            active_event["highest_probability"] = max(active_event.get("highest_probability", 0), precip_prob)
-            logger.info(
-                f"Duplicate email prevented for farm {farm.get('id')}: Rainfall event already active and notified."
-            )
-            return None
-
-        # Determine alert type & triggering rule
+        # 5. Determine alert type & category BEFORE preference filtering so approaching rain is not dropped
         if precip_rate >= Config.RAINFALL_THRESHOLDS["LIGHT_RAIN"]:
             alert_type = "detected"
+            category = cls.classify_rainfall(precip_rate)
+            pref_category = category
+            reported_rate = precip_rate
             alert_reason = (
-                f"Rainfall ({precip_rate} mm/h, {category}) verified with {precip_prob}% probability (threshold: {min_prob_threshold}%) "
+                f"Rainfall ({precip_rate} mm/h, {category}) verified with {effective_prob}% probability (threshold: {min_prob_threshold}%) "
                 f"over {farm.get('farm_name')}."
             )
         else:
             alert_type = "forecast_warning"
             category = "Rain Expected"
+            reported_rate = max(precip_rate, upcoming_rate)
+            pref_category = cls.classify_rainfall(reported_rate) if reported_rate >= Config.RAINFALL_THRESHOLDS["LIGHT_RAIN"] else "Rain Expected"
+            lead_txt = f"within ~{expected_in_hours} hour(s)" if expected_in_hours else "in the upcoming 1-2 hour window"
             alert_reason = (
-                f"Rainfall probability ({precip_prob}%) reached threshold ({min_prob_threshold}%). "
-                f"Rain approaching farm coordinates '{farm.get('farm_name')}'."
+                f"Approaching rainfall ({effective_prob}% probability, threshold: {min_prob_threshold}%) "
+                f"expected {lead_txt} at '{farm.get('farm_name')}'."
             )
+
+        # 6. Check farmer's minimum intensity preference if specified
+        min_pref = (user_preferences or {}).get("min_rainfall_intensity", "Light Rain")
+        if not cls._meets_minimum_intensity(pref_category, min_pref):
+            return None
+
+        # 7. Prevent Duplicate Alerts for Same Rainfall Event
+        # Do not send another email every time the weather API refreshes during the same event.
+        active_event = cls._ACTIVE_RAIN_EVENTS.get(farm["id"])
+        if active_event and active_event.get("is_active"):
+            active_event["last_refreshed_at"] = datetime.now(timezone.utc).isoformat()
+            active_event["highest_probability"] = max(active_event.get("highest_probability", 0), effective_prob)
+            logger.info(
+                f"Duplicate email prevented for farm {farm.get('id')}: Rainfall event already active and notified."
+            )
+            return None
 
         # Build stable event identifier
         event_identifier = cls._generate_event_identifier(farm["id"], category)
@@ -184,23 +194,23 @@ class RainfallEngine:
                 "is_active": True,
                 "first_notified_at": datetime.now(timezone.utc).isoformat(),
                 "event_identifier": event_identifier,
-                "highest_probability": precip_prob,
+                "highest_probability": effective_prob,
                 "category": category
             }
             return None
 
         # Format transparent, farmer-friendly advisory message
-        alert_message = cls._format_alert_message(farm, category, precip_rate, precip_prob, alert_type)
+        alert_message = cls._format_alert_message(farm, category, reported_rate, effective_prob, alert_type, expected_in_hours)
 
         alert_data = {
             "farm_id": farm["id"],
             "user_id": farm["user_id"],
             "alert_type": alert_type,
             "rainfall_category": category,
-            "precipitation_rate": precip_rate,
+            "precipitation_rate": reported_rate,
             "alert_message": alert_message,
             "alert_reason": alert_reason,
-            "confidence_or_data_quality": f"Verified Probability: {precip_prob}% (Threshold: {min_prob_threshold}%)",
+            "confidence_or_data_quality": f"Verified Probability: {effective_prob}% (Threshold: {min_prob_threshold}%)",
             "event_identifier": event_identifier
         }
 
@@ -212,7 +222,7 @@ class RainfallEngine:
             "is_active": True,
             "first_notified_at": datetime.now(timezone.utc).isoformat(),
             "event_identifier": event_identifier,
-            "highest_probability": precip_prob,
+            "highest_probability": effective_prob,
             "category": category,
             "alert_id": saved_alert.get("id")
         }
@@ -224,8 +234,8 @@ class RainfallEngine:
         """Check if current rainfall meets or exceeds farmer's minimum preference."""
         hierarchy = {
             "No Rain": 0,
-            "Rain Expected": 1,
-            "Approaching Rain": 1,
+            "Approaching Rain": 2,
+            "Rain Expected": 2,
             "Light Rain": 2,
             "Moderate Rain": 3,
             "Heavy Rain": 4,
@@ -268,7 +278,8 @@ class RainfallEngine:
         category: str, 
         precip_rate: float, 
         probability: int,
-        alert_type: str
+        alert_type: str,
+        expected_in_hours: Optional[int] = None
     ) -> str:
         """Format honest, human-readable alert for Indian farmers."""
         farm_name = farm.get("farm_name", "Your Farm")
@@ -282,9 +293,10 @@ class RainfallEngine:
                 f"Please cover harvested {crop}, secure threshing grounds, and pause chemical spraying."
             )
         else:
+            window_str = f"within ~{expected_in_hours} hour(s)" if expected_in_hours else "within the upcoming 1-2 hour window"
             return (
-                f"Kisan Rain Alert: Very high rain probability ({probability}%) approaching your farm "
+                f"Kisan Rain Alert: High rain probability ({probability}%) approaching your farm "
                 f"'{farm_name}', {village}. "
-                f"Rainfall is expected to reach your fields within the upcoming window. Please review tarpaulins and prepare storage."
+                f"Rainfall is expected {window_str}. Please cover harvested {crop}, check tarpaulins, and pause spraying."
             )
 

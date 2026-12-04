@@ -185,4 +185,28 @@ def test_duplicate_prevention_on_api_refreshes():
     alert_new = RainfallEngine.evaluate_farm_weather(farm, new_event)
     assert alert_new is not None, "Genuinely new rainfall event must trigger new alert"
 
+def test_approaching_rain_before_onset_triggers_alert():
+    """Verify approaching rain (0.0 mm/h now, >= 70% probability in 1-2h) triggers forecast_warning."""
+    RainfallEngine.reset_farm_event_state()
+    farm = {
+        "id": "farm-approaching-1",
+        "user_id": "u1",
+        "farm_name": "North Acre",
+        "village": "Karnal",
+        "crop_type": "Wheat"
+    }
+    approaching_weather = {
+        "is_valid": True,
+        "precipitation": 0.0,
+        "precipitation_probability": 20,
+        "upcoming_precipitation_probability": 82,
+        "upcoming_precipitation_rate": 3.4,
+        "expected_rain_in_hours": 1
+    }
+    alert = RainfallEngine.evaluate_farm_weather(farm, approaching_weather, user_preferences={"min_rainfall_intensity": "Light Rain"})
+    assert alert is not None
+    assert alert["alert_type"] == "forecast_warning"
+    assert alert["rainfall_category"] == "Rain Expected"
+    assert "1 hour" in alert["alert_message"]
+
 

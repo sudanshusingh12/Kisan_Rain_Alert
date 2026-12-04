@@ -125,6 +125,7 @@ class OpenMeteoAndRainViewerProvider(BaseWeatherProvider):
 
         # Precipitation probability for the current hour (match current time prefix YYYY-MM-DDTHH)
         prob_list = hourly.get("precipitation_probability", [])
+        hourly_precip = hourly.get("precipitation", [])
         hourly_times = hourly.get("time", [])
         current_time_str = str(current.get("time", ""))
         prob_idx = 0
@@ -135,6 +136,22 @@ class OpenMeteoAndRainViewerProvider(BaseWeatherProvider):
                     prob_idx = idx
                     break
         prob = int(prob_list[prob_idx]) if prob_idx < len(prob_list) and prob_list[prob_idx] is not None else 0
+
+        # Look ahead across current + next 2 hours to detect approaching rain before onset
+        window_end = min(prob_idx + 3, len(prob_list))
+        upcoming_prob = prob
+        upcoming_rate = precip_rate
+        expected_rain_in_hours = None
+        if hourly_times and prob_idx < len(prob_list):
+            for offset, idx in enumerate(range(prob_idx, window_end)):
+                h_prob = int(prob_list[idx]) if prob_list[idx] is not None else 0
+                h_rate = float(hourly_precip[idx] or 0.0) if idx < len(hourly_precip) and hourly_precip[idx] is not None else 0.0
+                if h_prob > upcoming_prob:
+                    upcoming_prob = h_prob
+                if h_rate > upcoming_rate:
+                    upcoming_rate = h_rate
+                if expected_rain_in_hours is None and h_prob >= 70:
+                    expected_rain_in_hours = offset
 
         # WMO Weathercode interpretation
         condition_text = self._interpret_wmo_code(weather_code)
@@ -147,7 +164,10 @@ class OpenMeteoAndRainViewerProvider(BaseWeatherProvider):
             "temperature": temp,
             "humidity": humidity,
             "precipitation": round(precip_rate, 2), # mm/hour
-            "precipitation_probability": prob,      # percentage
+            "precipitation_probability": prob,      # percentage (current hour)
+            "upcoming_precipitation_probability": upcoming_prob, # max % across next 0-2 hours
+            "upcoming_precipitation_rate": round(upcoming_rate, 2), # max mm/h across next 0-2 hours
+            "expected_rain_in_hours": expected_rain_in_hours,
             "wind_speed": wind_speed,               # km/h
             "wind_direction": wind_dir,             # degrees
             "weather_code": weather_code,

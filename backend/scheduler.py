@@ -6,6 +6,7 @@ and triggers farmer notifications.
 
 import os
 import logging
+from datetime import datetime, timezone, timedelta
 from apscheduler.schedulers.background import BackgroundScheduler
 from config import Config
 from database import Database
@@ -101,6 +102,7 @@ def start_scheduler():
         func=run_rainfall_monitoring_cycle,
         trigger="interval",
         minutes=interval,
+        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=15),
         id="kisan_rain_monitor_job",
         name="Kisan Rain Alert Weather Poller",
         replace_existing=True
