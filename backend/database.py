@@ -153,6 +153,7 @@ class Database:
 
         # 1. If Supabase is connected, create user via Admin API (bypasses email rate limits and auto-confirms)
         token = f"jwt_{user_id[:8]}"
+        supabase_created = False
         if supabase_client and hasattr(supabase_client.auth, "admin"):
             try:
                 admin_res = supabase_client.auth.admin.create_user({
@@ -167,14 +168,20 @@ class Database:
                 if admin_res and admin_res.user:
                     user_id = admin_res.user.id
                     user_record["id"] = user_id
+                    supabase_created = True
             except Exception as e:
                 err_str = str(e).lower()
                 if "already registered" in err_str or "already exists" in err_str or "violates unique" in err_str:
                     raise ValueError(f"Email '{clean_email}' is already registered.")
-                logger.warning(f"Supabase admin.create_user fallback: {e}")
+                # Only fall back to local memory on network/DNS outage; surface real Supabase errors
+                is_network_err = any(k in err_str for k in ("getaddrinfo", "connect", "timeout", "name resolution", "521", "502", "503"))
+                if not is_network_err:
+                    logger.error(f"Supabase admin.create_user failed: {e}")
+                    raise RuntimeError(f"Supabase account creation failed: {e}")
+                logger.warning(f"Supabase admin.create_user offline fallback: {e}")
 
-        # 2. Upsert profile in Supabase PostgreSQL
-        if supabase_client:
+        # 2. Upsert profile in Supabase PostgreSQL (only when auth user exists in Supabase)
+        if supabase_client and supabase_created:
             try:
                 supabase_client.table("profiles").upsert({
                     "id": user_id,
@@ -184,7 +191,7 @@ class Database:
                     "preferred_language": user_record["preferred_language"]
                 }).execute()
             except Exception as e:
-                logger.warning(f"Supabase profile upsert fallback: {e}")
+                logger.error(f"Supabase profile upsert error: {e}")
 
             # Retrieve Supabase session token
             try:
